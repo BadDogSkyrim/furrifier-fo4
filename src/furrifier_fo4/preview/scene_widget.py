@@ -152,58 +152,60 @@ def _alpha_from_nif_shape(shape) -> tuple:
 def load_nif_shapes(nif_path: Path) -> List[dict]:
     from pyn.pynifly import NifFile
 
-    nif = NifFile(str(nif_path))
-    shapes = []
-    for shape in nif.shapes:
-        verts = np.asarray(shape.verts, dtype=np.float32)
-        tris = np.asarray(shape.tris, dtype=np.uint32)
-        uvs = np.asarray(shape.uvs, dtype=np.float32) if shape.uvs else None
-        if uvs is not None:
-            uvs = uvs.copy()
-            uvs[:, 1] = 1.0 - uvs[:, 1]  # Qt samples bottom-left origin.
-        raw_normals = (np.asarray(shape.normals, dtype=np.float32)
-                       if shape.normals else None)
-        if raw_normals is not None and not np.any(raw_normals):
-            raw_normals = None
-        xf = _rigid_preview_xform(shape, nif)
-        if xf is not None:
-            rot, trans = xf
-            verts = verts @ rot.T + trans
-            if raw_normals is not None:
-                raw_normals = raw_normals @ rot.T
-        alpha_mode, alpha_cutoff = _alpha_from_nif_shape(shape)
-        # Greyscale-to-palette (FO4 hair): the diffuse is a grayscale map
-        # coloured through the Greyscale gradient at grayscaleToPaletteScale.
-        greyscale = bool(getattr(shape.shader, "flag_greyscale_color", False))
-        palette_scale = 0.0
-        greyscale_tex = ""
-        if greyscale:
-            try:
-                palette_scale = float(
-                    shape.shader.properties.grayscaleToPaletteScale)
-            except Exception:
-                palette_scale = 0.0
-            greyscale_tex = shape.textures.get("Greyscale", "")
-        shapes.append({
-            "name": shape.name,
-            "verts": verts,
-            "tris": tris,
-            "uvs": uvs,
-            "normals": raw_normals,
-            "diffuse": shape.textures.get("Diffuse", ""),
-            "greyscale": greyscale,
-            "greyscale_tex": greyscale_tex,
-            "palette_scale": palette_scale,
-            "alpha_mode": alpha_mode,
-            "alpha_cutoff": alpha_cutoff,
-            # FaceGen RGB-tint shapes are multiplied by the NPC's skin tone in
-            # the engine (e.g. FFO horn bases). The head carries this flag too
-            # but its diffuse IS the already-toned FaceCustomization, so the
-            # caller only applies the skin tone to the non-FaceCustomization
-            # ones — see set_nif.
-            "facegen_tint": bool(
-                getattr(shape.shader, "flag_facegen_RBG_tint", False)),
-        })
+    # Closed explicitly: a dropped NifFile is a reference cycle whose native
+    # memory waits for a full GC (see facegen/assemble.py).
+    with NifFile(str(nif_path)) as nif:
+        shapes = []
+        for shape in nif.shapes:
+            verts = np.asarray(shape.verts, dtype=np.float32)
+            tris = np.asarray(shape.tris, dtype=np.uint32)
+            uvs = np.asarray(shape.uvs, dtype=np.float32) if shape.uvs else None
+            if uvs is not None:
+                uvs = uvs.copy()
+                uvs[:, 1] = 1.0 - uvs[:, 1]  # Qt samples bottom-left origin.
+            raw_normals = (np.asarray(shape.normals, dtype=np.float32)
+                           if shape.normals else None)
+            if raw_normals is not None and not np.any(raw_normals):
+                raw_normals = None
+            xf = _rigid_preview_xform(shape, nif)
+            if xf is not None:
+                rot, trans = xf
+                verts = verts @ rot.T + trans
+                if raw_normals is not None:
+                    raw_normals = raw_normals @ rot.T
+            alpha_mode, alpha_cutoff = _alpha_from_nif_shape(shape)
+            # Greyscale-to-palette (FO4 hair): the diffuse is a grayscale map
+            # coloured through the Greyscale gradient at grayscaleToPaletteScale.
+            greyscale = bool(getattr(shape.shader, "flag_greyscale_color", False))
+            palette_scale = 0.0
+            greyscale_tex = ""
+            if greyscale:
+                try:
+                    palette_scale = float(
+                        shape.shader.properties.grayscaleToPaletteScale)
+                except Exception:
+                    palette_scale = 0.0
+                greyscale_tex = shape.textures.get("Greyscale", "")
+            shapes.append({
+                "name": shape.name,
+                "verts": verts,
+                "tris": tris,
+                "uvs": uvs,
+                "normals": raw_normals,
+                "diffuse": shape.textures.get("Diffuse", ""),
+                "greyscale": greyscale,
+                "greyscale_tex": greyscale_tex,
+                "palette_scale": palette_scale,
+                "alpha_mode": alpha_mode,
+                "alpha_cutoff": alpha_cutoff,
+                # FaceGen RGB-tint shapes are multiplied by the NPC's skin tone in
+                # the engine (e.g. FFO horn bases). The head carries this flag too
+                # but its diffuse IS the already-toned FaceCustomization, so the
+                # caller only applies the skin tone to the non-FaceCustomization
+                # ones — see set_nif.
+                "facegen_tint": bool(
+                    getattr(shape.shader, "flag_facegen_RBG_tint", False)),
+            })
     return shapes
 
 

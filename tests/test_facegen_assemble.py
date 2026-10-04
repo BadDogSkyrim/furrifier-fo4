@@ -26,12 +26,14 @@ Pure test: source nifs are synthesized with PyNifly, no game install needed.
 
 from __future__ import annotations
 
+import gc
+
 import pytest
 
 from furrifier_fo4._pyn import ensure_dev_path
 
 ensure_dev_path()
-from pyn.pynifly import NifFile  # noqa: E402
+from pyn.pynifly import NifFile, NiShape  # noqa: E402
 from pyn.structs import TransformBuf  # noqa: E402
 from pyn.nifdefs import PynBufferTypes  # noqa: E402
 from pyn.nifconstants import ShaderFlags1FO4  # noqa: E402
@@ -452,3 +454,32 @@ def test_greyscale_hair_gets_palette_scale(built):
     hair.shader.properties
     assert hair.shader._properties.grayscaleToPaletteScale == pytest.approx(
         HAIR_PALETTE_SCALE)
+
+
+def _live(cls):
+    return sum(isinstance(o, cls) for o in gc.get_objects())
+
+
+def test_build_leaves_no_nifs_for_the_cycle_collector(tmp_path):
+    """The memory leak a user reported: every nif the bake opened stayed alive
+    after it returned. PyNifly's wrappers are reference cycles (file <-> root
+    node, shape <-> shader), so only a full GC frees them, and the native nif
+    plus cached geometry they hold (~13 MB per NPC). Workers and the GUI
+    process with its loaded world almost never run a full GC, so memory grew
+    with every NPC baked. Run with the collector off: anything the bake didn't
+    close shows up as still alive."""
+    head_rel = "meshes\\ffo\\test\\h.nif"
+    _make_source(_loose(tmp_path, head_rel), [dict(
+        name="Head", verts=[(0, 0, 0), (1, 0, 0), (1, 1, 0)],
+        tris=[(0, 1, 2)], shader_type=4, flags=[ShaderFlags1FO4.FACE], s2b=_xf())])
+    headparts = [{"source_nif": head_rel, "hdpt_type": HDPT_FACE}]
+    with AssetResolver(tmp_path, bsa_readers=[]) as resolver:
+        gc.collect()
+        nifs, shapes = _live(NifFile), _live(NiShape)
+        gc.disable()
+        try:
+            assert build_facegen_nif("0000ABCD", "T.esp", headparts, resolver,
+                                     tmp_path / "out.nif")
+            assert (_live(NifFile), _live(NiShape)) == (nifs, shapes)
+        finally:
+            gc.enable()

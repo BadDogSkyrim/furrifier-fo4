@@ -395,99 +395,110 @@ def build_facegen_nif(form_id: str, base_plugin: str, headparts: list,
         if base_specular:
             face_textures["Specular"] = base_specular
 
-    # Open each source nif once; collect shapes + bone bind-pose TRANSLATIONS.
-    # Match CK: bone-node rotation is IDENTITY (translation only). We previously
-    # baked the source's full bind-pose rotation in (to render upright without an
-    # external skeleton), but CK zeroes it and positions via the skin — and the
-    # divergent frame broke the face in-game, because FO4 face _msn maps are
-    # tangent-space and the tangent basis depends on this frame. With the shape
-    # transform now identity too, the head positions through the skin like CK's.
-    sources = []
-    bone_xforms: dict = {}
-    for hp in headparts:
-        src_path = resolver.resolve(hp["source_nif"])
-        if src_path is None:
-            log.debug("head part nif missing: %s", hp["source_nif"])
-            continue
-        # Cache referenced BGSMs, then point PyNifly's material search at the
-        # cache so opening the nif doesn't spam "Could not find materials file"
-        # (and the shader reads come from the BGSM, not the nif's inline block).
-        ensure_materials_cached(resolver, hp["source_nif"], src_path)
-        src_nif = NifFile(str(src_path), materialsRoot=resolver.cache_root)
-        for src_shape in src_nif.shapes:
-            sources.append((hp, src_shape))
-            for bone in src_shape.bone_names:
-                canon = _canon_bone(bone)
-                if canon not in bone_xforms and bone in src_nif.nodes:
-                    src_xf = src_nif.nodes[bone].transform
-                    xf = TransformBuf()
-                    xf.set_identity()  # identity rotation, matching CK
-                    # Scale bone positions by the race's per-sex height: the CK
-                    # bakes the facegen skeleton at this scale. Skeleton bones get
-                    # rebound to the (height-scaled) actor skeleton in-game so
-                    # their scale is moot — but NIF-LOCAL bones not in the skeleton
-                    # (cloth-physics hair: Hair_*_Cloth* / Ponytail_*_Cloth*) are
-                    # NOT rebound, so at a race height != 1.0 they'd stay unscaled
-                    # and the cloth-weighted hair verts stretch off the head.
-                    # Verified: female Fox/Lykaios height = 0.98.
-                    t = src_xf.translation
-                    xf.translation = (t[0] * bone_scale, t[1] * bone_scale,
-                                      t[2] * bone_scale)
-                    bone_xforms[canon] = xf
+    # Close every nif we open once the bake is done with it: PyNifly nodes and
+    # shapes point back at their NifFile, so a dropped one is a reference cycle
+    # whose native memory (~13 MB per NPC) waits for a full GC -- which a
+    # worker, or the GUI process holding the loaded world, may never run.
+    opened = []
+    try:
+        # Open each source nif once; collect shapes + bone bind-pose TRANSLATIONS.
+        # Match CK: bone-node rotation is IDENTITY (translation only). We previously
+        # baked the source's full bind-pose rotation in (to render upright without an
+        # external skeleton), but CK zeroes it and positions via the skin — and the
+        # divergent frame broke the face in-game, because FO4 face _msn maps are
+        # tangent-space and the tangent basis depends on this frame. With the shape
+        # transform now identity too, the head positions through the skin like CK's.
+        sources = []
+        bone_xforms: dict = {}
+        for hp in headparts:
+            src_path = resolver.resolve(hp["source_nif"])
+            if src_path is None:
+                log.debug("head part nif missing: %s", hp["source_nif"])
+                continue
+            # Cache referenced BGSMs, then point PyNifly's material search at the
+            # cache so opening the nif doesn't spam "Could not find materials file"
+            # (and the shader reads come from the BGSM, not the nif's inline block).
+            ensure_materials_cached(resolver, hp["source_nif"], src_path)
+            src_nif = NifFile(str(src_path), materialsRoot=resolver.cache_root)
+            opened.append(src_nif)
+            for src_shape in src_nif.shapes:
+                sources.append((hp, src_shape))
+                for bone in src_shape.bone_names:
+                    canon = _canon_bone(bone)
+                    if canon not in bone_xforms and bone in src_nif.nodes:
+                        src_xf = src_nif.nodes[bone].transform
+                        xf = TransformBuf()
+                        xf.set_identity()  # identity rotation, matching CK
+                        # Scale bone positions by the race's per-sex height: the CK
+                        # bakes the facegen skeleton at this scale. Skeleton bones get
+                        # rebound to the (height-scaled) actor skeleton in-game so
+                        # their scale is moot — but NIF-LOCAL bones not in the skeleton
+                        # (cloth-physics hair: Hair_*_Cloth* / Ponytail_*_Cloth*) are
+                        # NOT rebound, so at a race height != 1.0 they'd stay unscaled
+                        # and the cloth-weighted hair verts stretch off the head.
+                        # Verified: female Fox/Lykaios height = 0.98.
+                        t = src_xf.translation
+                        xf.translation = (t[0] * bone_scale, t[1] * bone_scale,
+                                          t[2] * bone_scale)
+                        bone_xforms[canon] = xf
 
-    if not sources:
-        log.warning("no head-part shapes resolved for %s", form_id)
-        return False
+        if not sources:
+            log.warning("no head-part shapes resolved for %s", form_id)
+            return False
 
-    ensure_dir(dst_path.parent)
-    if dst_path.exists():
-        dst_path.unlink()
-    dst = NifFile()
-    dst.initialize(_GAME, str(dst_path), root_type=_ROOT_TYPE,
-                   root_name="")  # CK leaves the BSFadeNode root name empty
-    dst.root.name = ""
-    dst.root.flags = _ROOT_FLAGS
+        ensure_dir(dst_path.parent)
+        if dst_path.exists():
+            dst_path.unlink()
+        dst = NifFile()
+        opened.append(dst)
+        dst.initialize(_GAME, str(dst_path), root_type=_ROOT_TYPE,
+                       root_name="")  # CK leaves the BSFadeNode root name empty
+        dst.root.name = ""
+        dst.root.flags = _ROOT_FLAGS
 
-    # Bones first (so the shapes that reference them parse), then the facegen
-    # node. Bind-pose transform (rotation + translation) from the source nifs.
-    for bone in sorted(bone_xforms):
-        dst.add_node(bone, bone_xforms[bone], parent=dst.root)
-    fg = dst.add_node("BSFaceGenNiNodeSkinned", _identity(), parent=dst.root)
+        # Bones first (so the shapes that reference them parse), then the facegen
+        # node. Bind-pose transform (rotation + translation) from the source nifs.
+        for bone in sorted(bone_xforms):
+            dst.add_node(bone, bone_xforms[bone], parent=dst.root)
+        fg = dst.add_node("BSFaceGenNiNodeSkinned", _identity(), parent=dst.root)
 
-    for hp, src_shape in sources:
-        is_face = hp.get("hdpt_type") == HDPT_FACE
-        ft = face_textures if is_face else None
-        # Bake face morphs into EVERY part's verts (not just the Face): chargen
-        # tri shape keys (phase 2) then facebone region deformation (phase 3),
-        # each through this part's own tri / facebones nif, so a separate part
-        # like the deer mouth deforms with the head instead of detaching from
-        # the morphed snout. Parts without a matching tri/facebones nif fall
-        # through the inner guards unchanged.
-        verts = None
-        morphs = hp.get("morphs")
-        fb_deltas = hp.get("facebone_deltas")
-        if morphs or fb_deltas:
-            verts = list(src_shape.verts)
-            if morphs and hp.get("chargen_tri"):
-                tri_path = resolver.resolve(hp["chargen_tri"])
-                if tri_path is not None:
-                    verts = morphed_verts(verts, str(tri_path), morphs)
-            if fb_deltas and hp.get("facebones_nif"):
-                verts = _apply_facebones(verts, hp["facebones_nif"], fb_deltas,
-                                         resolver)
-        _copy_shape(dst, fg, src_shape, resolver, face_textures=ft,
-                    texture_overrides=hp.get("textures"),
-                    hair_palette_scale=hair_palette_scale, verts=verts,
-                    rename_to=hp.get("hdpt_edid"), bone_xforms=bone_xforms,
-                    skin_tone=skin_tone)
+        for hp, src_shape in sources:
+            is_face = hp.get("hdpt_type") == HDPT_FACE
+            ft = face_textures if is_face else None
+            # Bake face morphs into EVERY part's verts (not just the Face): chargen
+            # tri shape keys (phase 2) then facebone region deformation (phase 3),
+            # each through this part's own tri / facebones nif, so a separate part
+            # like the deer mouth deforms with the head instead of detaching from
+            # the morphed snout. Parts without a matching tri/facebones nif fall
+            # through the inner guards unchanged.
+            verts = None
+            morphs = hp.get("morphs")
+            fb_deltas = hp.get("facebone_deltas")
+            if morphs or fb_deltas:
+                verts = list(src_shape.verts)
+                if morphs and hp.get("chargen_tri"):
+                    tri_path = resolver.resolve(hp["chargen_tri"])
+                    if tri_path is not None:
+                        verts = morphed_verts(verts, str(tri_path), morphs)
+                if fb_deltas and hp.get("facebones_nif"):
+                    verts = _apply_facebones(verts, hp["facebones_nif"], fb_deltas,
+                                             resolver)
+            _copy_shape(dst, fg, src_shape, resolver, face_textures=ft,
+                        texture_overrides=hp.get("textures"),
+                        hair_palette_scale=hair_palette_scale, verts=verts,
+                        rename_to=hp.get("hdpt_edid"), bone_xforms=bone_xforms,
+                        skin_tone=skin_tone)
 
-    dst.save()
-    # file_size, not os.path.getsize: log.debug evaluates its
-    # arguments whether or not debug is enabled, and getsize is a
-    # stat call. Under MO2 that stat fails for the nif PyNifly just
-    # wrote successfully -- on Skyrim this exact line reported "0
-    # succeeded, 4685 failed" for a run in which every bake had
-    # worked.
-    log.debug("wrote facegeom %s (%s bytes)", dst_path,
-              file_size(dst_path))
-    return True
+        dst.save()
+        # file_size, not os.path.getsize: log.debug evaluates its
+        # arguments whether or not debug is enabled, and getsize is a
+        # stat call. Under MO2 that stat fails for the nif PyNifly just
+        # wrote successfully -- on Skyrim this exact line reported "0
+        # succeeded, 4685 failed" for a run in which every bake had
+        # worked.
+        log.debug("wrote facegeom %s (%s bytes)", dst_path,
+                  file_size(dst_path))
+        return True
+    finally:
+        for n in opened:
+            n.close()

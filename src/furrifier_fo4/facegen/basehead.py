@@ -71,11 +71,11 @@ def ensure_materials_cached(resolver, nif_relpath: str, nif_path) -> None:
     prev = pyn_log.level
     pyn_log.setLevel(logging.ERROR)
     try:
-        nif = NifFile(str(nif_path))
-        for shape in nif.shapes:
-            matname = getattr(shape.shader, "name", None)
-            if matname:
-                resolver.resolve(_norm_mat(matname))
+        with NifFile(str(nif_path)) as nif:
+            for shape in nif.shapes:
+                matname = getattr(shape.shader, "name", None)
+                if matname:
+                    resolver.resolve(_norm_mat(matname))
     except Exception as exc:
         log.debug("material prefetch failed for %s: %s", nif_relpath, exc)
     finally:
@@ -205,14 +205,14 @@ class BaseHeadTextures:
             log.warning("base head nif not found: %s", model_rel)
             return None
         ensure_materials_cached(self.resolver, nif_rel, nif_path)
-        nif = NifFile(str(nif_path), materialsRoot=self.resolver.cache_root)
-        # The head is the highest-poly shape (the only Face shape in the nif).
-        shape = max(nif.shapes, key=lambda s: len(s.verts), default=None)
-        if shape is None:
-            return None
-
-        # Material file first (authoritative); nif inline texture set fallback.
-        tex = self._material_textures(shape) or shape.textures
+        with NifFile(str(nif_path),
+                     materialsRoot=self.resolver.cache_root) as nif:
+            # The head is the highest-poly shape (the only Face shape in the nif).
+            shape = max(nif.shapes, key=lambda s: len(s.verts), default=None)
+            if shape is None:
+                return None
+            # Material file first (authoritative); nif inline texture set fallback.
+            tex = self._material_textures(shape) or shape.textures
         diffuse = tex.get("Diffuse")
         if not diffuse:
             return None

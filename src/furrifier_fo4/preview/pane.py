@@ -480,7 +480,8 @@ class PreviewPane(QWidget):
         ensure_dev_path()
         try:
             from pyn.pynifly import NifFile
-            names = [s.name for s in NifFile(str(nif_path)).shapes]
+            with NifFile(str(nif_path)) as nif:
+                names = [s.name for s in nif.shapes]
         except Exception:
             self.headparts_label.setText("")
             return

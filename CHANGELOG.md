@@ -1,5 +1,27 @@
 # Release notes
 
+## v1.2.1 — FaceGen memory fix
+
+FaceGen used far more memory than it needed and kept using more the longer it ran.
+On a big load order that could exhaust a machine's memory partway through the bake.
+Measured on a 600-NPC run on a 32-core machine, peak memory went from about 43 GB
+to about 22 GB, with identical output.
+
+### Fixed
+
+- **FaceGen memory leak.** Every NPC baked left about 13 MB of memory behind, in each
+  of the parallel workers, until the run ended. It's now released as each face
+  finishes. The GUI also gets that memory back between runs.
+
+- **Lower memory use per FaceGen worker.** Each worker started out using about
+  750 MB of memory before baking anything, for math-library threads the bake never
+  needed. That's down to about 60 MB a worker, which on a many-core machine adds up:
+  roughly 12 GB less with 16 workers.
+
+### Internal
+
+- Built against PyNifly 29.1.0.
+
 ## v1.2.0 — Mod Organizer support
 
 First standalone release. Earlier versions shipped bundled inside the Furry Fallout kit,
