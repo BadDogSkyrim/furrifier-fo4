@@ -82,6 +82,7 @@ def _canon_bone(name: str) -> str:
 
 # BSLightingShaderProperty shader types we care about for facegen.
 _SHADER_DEFAULT = 0
+_SHADER_ENVIRONMENT_MAP = 1
 _SHADER_GLOW = 2
 _SHADER_FACE_TINT = 4
 _SHADER_SKIN_TINT = 5
@@ -239,13 +240,18 @@ def _copy_shape(dst: NifFile, fg, src_shape, resolver, face_textures=None,
     #                 streaks, so every non-Face-Tint shape must have it cleared.
     #   Skin Tint  -> skinTintColor from the NPC's skin tone (QNAM); CK bakes the
     #                 same RGBA (the furry horn base — white otherwise).
-    #   Glow / Default / Environment Map -> no extra flags (the type + the source
-    #                 block already carry what they need; eyes keep the modder's
-    #                 env-map setup verbatim).
+    #   Environment Map -> keeps the modder's env-map setup verbatim (eyes). It's
+    #                 the only type that may have ENVIRONMENT_MAPPING: on any other
+    #                 the game crashes. Head parts bring the flag in from the nif or
+    #                 the material's environmentMapping, and the CK strips it too.
+    #   Glow / Default -> no extra flags (the type + the source block already
+    #                 carry what they need).
     if shader_type == _SHADER_FACE_TINT:
         new_sh.properties.shaderflags1_set(ShaderFlags1FO4.FACE)
     else:
         new_sh.properties.shaderflags1_clear(ShaderFlags1FO4.FACE)
+    if shader_type != _SHADER_ENVIRONMENT_MAP:
+        new_sh.properties.shaderflags1_clear(ShaderFlags1FO4.ENVIRONMENT_MAPPING)
     if shader_type == _SHADER_SKIN_TINT and skin_tone:
         for i in range(3):
             p.skinTintColor[i] = skin_tone[i]

@@ -325,6 +325,32 @@ def test_face_flag_stripped_from_non_face_part(tmp_path):
         "FACE not stripped from non-face (horn) part"
 
 
+def test_env_map_flag_only_on_env_map_shapes(tmp_path):
+    """ENVIRONMENT_MAPPING on a shape whose shader type isn't Environment Map
+    crashes the game. Head parts carry it (in the nif, or from the material's
+    environmentMapping), and the CK never bakes it on any other type: across
+    1,672 CK facegeoms the flag and the type always go together. Strip it
+    from every type but Environment Map, which keeps it."""
+    env = ShaderFlags1FO4.ENVIRONMENT_MAPPING
+    tri = dict(verts=[(0, 0, 0), (1, 0, 0), (1, 1, 0)], tris=[(0, 1, 2)],
+               flags=[env], s2b=_xf())
+    types = {"DefaultPart": 0, "EnvMapEyes": 1, "GlowPart": 2, "Head": 4,
+             "SkinPart": 5, "HairPart": 6}
+    headparts = []
+    for name, shader_type in types.items():
+        rel = f"meshes\\ffo\\test\\env_{name}.nif"
+        _make_source(_loose(tmp_path, rel),
+                     [dict(tri, name=name, shader_type=shader_type)])
+        headparts.append({"source_nif": rel, "hdpt_edid": name,
+                          "hdpt_type": HDPT_FACE if name == "Head" else 0})
+    out = tmp_path / "outenv.nif"
+    with AssetResolver(tmp_path, bsa_readers=[]) as resolver:
+        assert build_facegen_nif("0000CAFE", "T.esp", headparts, resolver, out)
+    shapes = {s.name: s for s in NifFile(str(out)).shapes}
+    assert {n: s.shader.properties.Shader_Type for n, s in shapes.items()} == types
+    assert {n for n, s in shapes.items() if _f1(s) & env} == {"EnvMapEyes"}
+
+
 def test_cloth_data_moved_to_hair_shape(tmp_path):
     """FO4 cloth-physics hair: the source nif carries a BSClothExtraData on its
     ROOT; the bake must re-attach it to the baked hair TriShape (matching CK).

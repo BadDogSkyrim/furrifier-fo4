@@ -1,5 +1,15 @@
 # Release notes
 
+## Unreleased
+
+### Fixed
+
+- **Crash from misplaced Environment Map flags.** Some custom race head parts have
+  the "Environment Mapping" shader flag on a shape whose shader type isn't
+  Environment Map, and the game crashes on a face that has that. FaceGen now leaves
+  the flag off those shapes, as the Creation Kit does. Eyes that really use an
+  environment map keep it. Run FaceGen again to fix faces you've already made.
+
 ## v1.2.1 — FaceGen memory fix
 
 FaceGen used far more memory than it needed and kept using more the longer it ran.
